@@ -90,7 +90,7 @@ create table if not exists spend (
 );
 """
 
-ACTIVE = ("listing", "running", "needs_confirmation", "waiting_budget")
+ACTIVE = ("listing", "running", "needs_confirmation", "waiting_budget", "paused")
 RETRY = ("network", "rate_limited", "route_down", "expired_link")
 SKIP = ("unavailable", "private", "login_required", "drm", "too_large", "skipped")
 MAX_SOURCES = 10
@@ -468,6 +468,21 @@ def frame_cost(duration_s: float | None, opts: Options, prices: Prices) -> float
     return (tokens_in * prices.eur_per_m_in + chunks * MAX_OUTPUT_TOKENS * prices.eur_per_m_out) / 1e6
 
 
+def _gemini_call(post, url: str, body: dict, headers: dict, timeout: int) -> dict:
+    """One Gemini request. A refusal that concerns the account (no credit, a
+    refused key) is class "provider": the import pauses, no video is blamed.
+    Any other refusal concerns this video: its words are kept without pictures."""
+    try:
+        return post(url, body, headers, timeout)
+    except JobError as exc:
+        text = str(exc)
+        if exc.cls == "internal" and ("credit" in text or "refused the key" in text):
+            raise JobError("provider", f"Gemini: {text}") from exc
+        if exc.cls == "internal":
+            raise JobError("skipped", f"Gemini could not read this video ({text[:200]})") from exc
+        raise
+
+
 def gemini_frames(model: str, key: str, video_id: str, duration_s: float | None, opts: Options,
                   has_transcript: bool, post=None, timeout: int = 900) -> tuple[str, int, int]:
     """What the pictures show, and the tokens in and out it took."""
@@ -484,7 +499,7 @@ def gemini_frames(model: str, key: str, video_id: str, duration_s: float | None,
         meta: dict = {"fps": round(1 / opts.frames_every_s, 4)}
         if end is not None:
             meta.update(start_offset=f"{start}s", end_offset=f"{end}s")
-        out = post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", {
+        out = _gemini_call(post, f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent", {
             "contents": [{"parts": [
                 {"file_data": {"file_uri": f"https://www.youtube.com/watch?v={video_id}"}, "video_metadata": meta},
                 {"text": prompt}]}],
@@ -665,7 +680,9 @@ class Collections:
         return [self.status(r) for r in rows]
 
     def confirm(self, row: dict, max_eur: float | None = None) -> dict:
-        if row["status"] == "needs_confirmation":
+        if row["status"] == "paused":
+            self._set(row["id"], status="running", error=None)
+        elif row["status"] == "needs_confirmation":
             opts = json.loads(row["options"])
             opts["confirmed"] = True
             if max_eur is not None:
@@ -707,6 +724,9 @@ class Collections:
             out["next"] = (f"The picture descriptions may cost up to EUR {row['estimate_eur']:.2f}, more than the "
                            f"EUR {opts.get('max_eur'):.2f} allowed for this import. Ask the person; confirm to "
                            "start, or cancel.")
+        if row["status"] == "paused":
+            out["next"] = ("Paused: the model provider refused the account (see error); nothing was charged for it. "
+                           "Once that is fixed, confirm to go on.")
         if row["warning"]:
             out["warning"] = row["warning"]
         if row["error"]:
@@ -818,7 +838,7 @@ class Collections:
             if opts.frames_every_s:
                 frames, model = self._frames(row, item, vid, duration, opts, bool(segments))
                 if frames is None:
-                    return  # waits for tomorrow's budget; the video stays queued
+                    return  # waits for tomorrow's budget, or the import is paused; the video stays queued
             if not segments and not frames:
                 self._item(row, item, status="skipped", title=info.get("title"),
                            reason="no captions (with pictures on, Gemini writes down what is said)")
@@ -829,13 +849,12 @@ class Collections:
             self._item(row, item, status="done", title=info.get("title"), duration_s=duration,
                        reason=item["reason"] if item["reason"] and item["reason"].startswith("no picture") else None)
         except JobError as exc:
-            if exc.cls == "challenge":
-                # YouTube asks this route for a login check: nothing to count against
-                # the video; it waits until the route is free again.
-                self._set(row["id"], warning=f"YouTube paused this route: {exc}"[:300])
-                self._item(row, item, next_at=_now() + 15 * 60, reason=str(exc)[:300])
-                return
             attempts = item["attempts"] + 1
+            if exc.cls == "challenge" and attempts < MAX_ATTEMPTS:
+                # YouTube distrusts the route, not this video: try again later.
+                self._set(row["id"], warning=f"YouTube refuses this server's route for now: {exc}"[:300])
+                self._item(row, item, attempts=attempts, next_at=_now() + 15 * 60, reason=str(exc)[:300])
+                return
             if exc.cls in RETRY and attempts < MAX_ATTEMPTS:
                 wait = exc.retry_after or 60 * attempts
                 self._item(row, item, attempts=attempts, next_at=_now() + wait, reason=str(exc)[:300])
@@ -863,6 +882,13 @@ class Collections:
             text, tin, tout = self.gemini(self.prices.model, self.gemini_key, vid, duration, opts, has_transcript)
             actual = (tin * self.prices.eur_per_m_in + tout * self.prices.eur_per_m_out) / 1e6
         except JobError as exc:
+            # A request refused or never answered is not billed; one that timed out
+            # may have been worked on, so its reservation stays spent.
+            if exc.cls != "network":
+                actual = 0.0
+            if exc.cls == "provider":
+                self._set(row["id"], status="paused", error=str(exc)[:300])
+                return None, None
             if exc.cls != "skipped":
                 raise
             # Gemini could not see this video (not public, or refused): the words still count.

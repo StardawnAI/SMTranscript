@@ -51,6 +51,8 @@ _RULES = [
     ("challenge", r"\bfeedback_required\b"),
     ("rate_limited", r"HTTP Error 429|Too Many Requests|rate-?limit|Please wait a few minutes"),
     ("challenge", r"TikTok is requiring login|checkpoint|challenge_required"),
+    # YouTube's answer to an address it distrusts (a data centre's): the route, not the video.
+    ("challenge", r"confirm you.re not a bot"),
     ("route_down", r"Unable to connect to proxy|ProxyError|SOCKS|Tunnel connection failed|proxy.*refused"),
     ("drm", r"DRM protected"),
     ("private", r"[Pp]rivate|do not have permission|who follow this account|protected by a password|embed-only"),

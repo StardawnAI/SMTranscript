@@ -59,7 +59,7 @@ ${ESTIMATE} An import whose pictures may cost more than max_eur (default EUR 2) 
     {
       tool: {
         name: 'import_status',
-        description: `How far the user's YouTube imports (import_videos) are: without import_id the latest ones and today's budget for picture descriptions; with import_id that one, its recent problems and the cost so far. confirm: true starts an import waiting in "needs_confirmation" - only after the user agreed to its estimate. cancel: true stops an import; what is in the library stays.`,
+        description: `How far the user's YouTube imports (import_videos) are: without import_id the latest ones and today's budget for picture descriptions; with import_id that one, its recent problems and the cost so far. confirm: true starts an import waiting in "needs_confirmation" - only after the user agreed to its estimate - and goes on with one "paused" because the model provider refused the account, once that is fixed. cancel: true stops an import; what is in the library stays.`,
         inputSchema: {
           type: 'object',
           properties: {

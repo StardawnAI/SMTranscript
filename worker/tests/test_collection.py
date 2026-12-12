@@ -297,6 +297,17 @@ class CollectionTests(Base):
         self.assertEqual((item["status"], item["attempts"]), ("queued", 1))
         self.assertGreater(item["next_at"], 0)
 
+    def test_a_bot_check_is_the_route_not_the_video(self):
+        from smt.errors import classify
+        err = classify(Exception("ERROR: [youtube] x: Sign in to confirm you\u2019re not a bot. This helps"))
+        self.assertEqual(err.cls, "challenge")
+        col = self.make({"vid00000000": err})
+        out = col.submit("awghub", self.body())
+        self.run_all(col)
+        item = self.db.one("select * from collection_item where collection_id = ?", (out["import_id"],))
+        self.assertEqual((item["status"], item["attempts"]), ("queued", 1))
+        self.assertIn("refuses this server's route", col.status(col.get("awghub", out["import_id"], "awghub:jim"))["warning"])
+
     def test_profile_links_are_listed_as_skipped(self):
         videos = {"vid00000000": info("vid00000000", description="https://www.instagram.com/kanal und "
                                                                   "https://intern.example/geheim")}
@@ -345,6 +356,45 @@ class CollectionTests(Base):
         self.assertEqual(status["status"], "cancelled")
         self.assertFalse(col.step())
         self.assertEqual(status["done"], 1)
+
+
+class ProviderTests(Base):
+    def test_no_credit_pauses_the_import_and_costs_nothing(self):
+        videos = {v: info(v) for v in ids(3)}
+        col = self.make(videos)
+
+        def broke(model, key, vid, duration, opts, has_transcript):
+            self.gemini_calls.append(vid)
+            raise JobError("provider", "Gemini: the model provider's credit is used up")
+
+        col.gemini = broke
+        out = col.submit("awghub", self.body(frames_every_s=10))
+        self.run_all(col)
+        row = col.get("awghub", out["import_id"], "awghub:jim")
+        status = col.status(row)
+        self.assertEqual((status["status"], status["waiting"], status["failed"]), ("paused", 3, 0))
+        self.assertEqual(status["spent_eur"], 0.0)
+        self.assertEqual(col.budget.today("awghub:jim")["spent_eur"], 0.0)
+        self.assertEqual(len(self.gemini_calls), 1, "one refusal pauses, the rest are not tried")
+        self.assertIn("credit", status["error"])
+        col.gemini = self.make({}).gemini
+        col.confirm(row)
+        self.run_all(col)
+        self.assertEqual(col.status(col.get("awghub", out["import_id"], "awghub:jim"))["done"], 3)
+
+    def test_gemini_refusal_kinds(self):
+        def post_with(code_text):
+            def post(url, body, headers, timeout):
+                raise JobError("internal", code_text)
+            return post
+
+        opts = Options.parse({"frames_every_s": 5})
+        for text, cls in (("the model provider's credit is used up - top it up", "provider"),
+                          ("the model API refused the key (HTTP 403): x", "provider"),
+                          ("model API HTTP 400: video not accessible", "skipped")):
+            with self.assertRaises(JobError) as ctx:
+                collection.gemini_frames("m", "k", "abcdefghijk", 60, opts, True, post=post_with(text))
+            self.assertEqual(ctx.exception.cls, cls, text)
 
 
 class GeminiTests(unittest.TestCase):
