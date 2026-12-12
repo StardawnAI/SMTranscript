@@ -9,8 +9,9 @@ import { dockerAvailable, rotate as rotateWarp, start as startWarp } from './war
 import { IMAGE_BLOCKS, downloadTool, imagesTool, runDownloadTool, runImagesTool, runSocialTool, socialTool } from './social.mjs';
 import { callerOf } from './caller.mjs';
 import { FOLDER_ARG, keeping, libraryFromEnv, libraryTools, noLibrary, youtubeRecord } from './library.mjs';
+import { importTools } from './imports.mjs';
 
-export const VERSION = '3.8.0';
+export const VERSION = '3.9.0';
 const PROTOCOL = '2025-06-18';
 const DELAY_MS = Number(process.env.YOUTUBE_TRANSCRIPT_DELAY_MS || 1000);
 const CONCURRENCY = Number(process.env.YOUTUBE_TRANSCRIPT_CONCURRENCY || 3);
@@ -287,11 +288,13 @@ export function tools(env = process.env, library = libraryFromEnv(env), caller =
   const withFolder = (tool) => ({ ...tool, inputSchema: { ...tool.inputSchema,
     properties: { ...tool.inputSchema.properties, folder: FOLDER_ARG } } });
   const own = library.perCaller ? library.member(caller) : library;
-  if (!own) return [...list, ...libraryTools(noLibrary)];
+  // Imports run on the worker and write into a per-caller library with the operator token.
+  const imports = env.SMTRANSCRIPT_WORKER_URL && library.perCaller ? importTools(library) : [];
+  if (!own) return [...list, ...libraryTools(noLibrary), ...imports];
   // A downloaded video has no text, so download_video keeps nothing and takes no folder.
   const wrap = (entry) => (entry.tool.name === 'download_video' ? entry
     : { tool: withFolder(entry.tool), run: keeping(entry.run, own, entry.tool.name) });
-  return [...list.map(wrap), ...libraryTools(own)];
+  return [...list.map(wrap), ...libraryTools(own), ...imports];
 }
 
 // ---------------------------------------------------------------------------

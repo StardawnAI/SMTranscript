@@ -25,13 +25,18 @@ export function libraryFromEnv(env = process.env, fetchImpl = fetch) {
     } catch {
       throw new Error('SMTRANSCRIPT_LIBRARY_MEMBERS is not JSON: {"<caller id>": "<library id>"}');
     }
+    const identity = (caller) => {
+      const id = libraryIdOf(caller, members);
+      return id ? { id, name: `AWG hub user ${caller.id}`.replace(/[^ -~]/g, '?').slice(0, 200) } : null;
+    };
     return {
       perCaller: true,
+      // Which library a caller's texts go to, for work done elsewhere (the worker's imports).
+      identity,
       member(caller) {
-        const id = libraryIdOf(caller, members);
-        if (!id) return null;
-        const name = `AWG hub user ${caller.id}`.replace(/[^ -~]/g, '?').slice(0, 200);
-        return libraryClient({ url, key: operator, headers: { 'x-library-customer': id, 'x-library-name': name } }, fetchImpl);
+        const who = identity(caller);
+        if (!who) return null;
+        return libraryClient({ url, key: operator, headers: { 'x-library-customer': who.id, 'x-library-name': who.name } }, fetchImpl);
       },
     };
   }

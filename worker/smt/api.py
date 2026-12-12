@@ -6,6 +6,9 @@
                                       also YouTube; the result carries download: {url, expires_at,
                                       filename, size, title})
   POST /v1/profile-imports           an account link + limit -> 202 {job_id}
+  POST /v1/collections               YouTube channels/playlists into a library folder -> 202 {import_id}
+  GET  /v1/collections?member=       a hub user's imports and today's picture budget
+  GET  /v1/collections/<id>?member=  one import; POST .../confirm {max_eur}, POST .../cancel
   GET  /v1/jobs/{id}                 status, error class, when to ask again
   GET  /v1/jobs/{id}/result          the transcript and the stored files, or 202 while not done
   POST /v1/jobs/{id}/cancel
@@ -26,6 +29,7 @@ import logging
 import re
 import shutil
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlparse
 
 from . import VERSION
 from .config import PLATFORMS, Key
@@ -105,6 +109,25 @@ def make_handler(engine: Engine):
                     job, existing = engine.submit_profile(key.tenant, str(body.get("url") or ""), body,
                                                           body.get("idempotency_key"))
                     return self._send(200 if existing else 202, {**engine.status(job), "existing": existing})
+                if path == "/v1/collections" and method == "POST":
+                    return self._send(202, engine.collections.submit(key.tenant, self._body()))
+                if path == "/v1/collections" and method == "GET":
+                    member = parse_qs(urlparse(self.path).query).get("member", [None])[0]
+                    return self._send(200, {"imports": engine.collections.mine(key.tenant, member),
+                                            "today": engine.collections.budget.today(member)})
+                m = re.fullmatch(r"/v1/collections/(col_[0-9a-f]{24})(/confirm|/cancel)?", path)
+                if m:
+                    member = parse_qs(urlparse(self.path).query).get("member", [None])[0]
+                    row = engine.collections.get(key.tenant, m.group(1), member)
+                    if not row:
+                        return self._error(404, "not_found", "no such import")
+                    if m.group(2) == "/confirm" and method == "POST":
+                        body = self._body()
+                        return self._send(200, engine.collections.confirm(row, body.get("max_eur")))
+                    if m.group(2) == "/cancel" and method == "POST":
+                        return self._send(200, engine.collections.cancel(row))
+                    if not m.group(2) and method == "GET":
+                        return self._send(200, engine.collections.status(row))
                 if method == "GET" and path == "/v1/routes":
                     return self._send(200, {"routes": engine.routes.states(admin=key.admin)})
                 if method == "POST" and path == "/v1/routes/unblock":

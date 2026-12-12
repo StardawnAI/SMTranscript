@@ -377,6 +377,32 @@ files answer 404. Settings are environment variables (`SMT_WARP_PROXY`, `SMT_ROU
 Cloudflare Access also gets `SMTRANSCRIPT_ACCESS_CLIENT_ID` and `SMTRANSCRIPT_ACCESS_CLIENT_SECRET`
 (a service token), sent as `CF-Access-Client-Id` / `CF-Access-Client-Secret`.
 
+## Importing whole YouTube channels
+
+On a server with a worker and one library per user (the AWG hub), `import_videos` takes up to ten
+channel or playlist links (`https://www.youtube.com/@name`, `/channel/UC…`, `/@name/shorts`, a link
+with `list=`) and a library folder, and answers at once with an `import_id`. The worker then works
+through the videos, newest first (`max_videos`, default 50), and writes each one into the folder:
+
+- the transcript from YouTube's own captions, in the video's language (never a machine translation);
+- the description;
+- with `frames_every_s` (1 to 120), what the pictures show: Gemini (`gemini-3.5-flash-lite`) reads
+  the public YouTube video itself and looks at one picture every N seconds; nothing is downloaded.
+  `detail: "high"` reads small text on screen. `instructions` tell it what to note;
+- with `links` (on by default), the text of the public pages the descriptions link to - each page
+  once per import, as a text of its own in the same folder. Google Docs, Slides and Sheets are read
+  through their export. Pages behind a login, private addresses, profiles and files other than text
+  are listed as skipped, with the reason.
+
+`import_status` shows the progress, the recent problems and the cost so far; it also starts an import
+whose pictures may cost more than `max_eur` (default EUR 2; it waits in `needs_confirmation` until
+then) and stops one. Picture descriptions spend from a budget per UTC day, in the worker's database:
+`SMT_VIDEO_DAILY_EUR` (default 5) for everybody and `SMT_VIDEO_MEMBER_DAILY_EUR` (default 2) per
+user; an import that reaches it goes on the next day. The prices it reckons with are
+`SMT_VIDEO_EUR_PER_M_IN` and `_OUT` (defaults: the published USD prices of gemini-3.5-flash-lite,
+0.30 and 2.50 per million tokens, read 2026-12-12). The worker needs `SMT_LIBRARY_URL`,
+`SMT_LIBRARY_OPERATOR_TOKEN` and `SMT_GEMINI_API_KEY`.
+
 ## Downloading a video
 
 `download_video` takes a link to one video (YouTube watch, `youtu.be`, shorts or live; TikTok;

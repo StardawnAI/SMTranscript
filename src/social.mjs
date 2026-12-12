@@ -246,6 +246,7 @@ export function client({ url, key, headers = {} }, fetchImpl = fetch) {
     return { status: r.status, data };
   };
   return {
+    request: (method, path, body) => call(method, path, body).then((r) => r.data),
     submit: (body) => call('POST', '/v1/jobs', body).then((r) => r.data),
     submitProfile: (body) => call('POST', '/v1/profile-imports', body).then((r) => r.data),
     job: (id) => call('GET', `/v1/jobs/${id}`).then((r) => r.data),

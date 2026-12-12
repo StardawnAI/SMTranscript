@@ -194,6 +194,14 @@ class Engine:
         self.model_keys = understand_engine.available()
         from .relay import RemoteAsr
         self.relay = RemoteAsr.from_env()
+        from .collection import Collections, Library, Prices
+        self.collections = Collections(
+            self.db, self.routes, settings.default_route.get("youtube", "direct"),
+            Library(settings.library_url, settings.library_token) if settings.library_url and settings.library_token
+            else None,
+            Prices(settings.video_model, settings.video_eur_per_m_in, settings.video_eur_per_m_out,
+                   settings.video_daily_eur, settings.video_member_daily_eur),
+            self.model_keys.get("gemini"))
 
     # ------------------------------------------------------------------
     # Accepting work
@@ -1218,7 +1226,9 @@ class Engine:
             threads.append(threading.Thread(target=self._loop, args=(("asr",),), name=f"asr-{i}", daemon=True))
         for t in threads:
             t.start()
+        threads.append(self.collections.start())
         return threads
 
     def stop(self):
         self._stop.set()
+        self.collections.stop()

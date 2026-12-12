@@ -65,6 +65,16 @@ class Settings:
     download_url: str | None = None
     download_token: str | None = None
     download_max_mb: int = 2048
+    # Whole channels into a library folder (collection.py): the library worker,
+    # the operator token it knows (one library per hub user), and what picture
+    # descriptions may cost per UTC day - for everybody and per hub user.
+    library_url: str | None = None
+    library_token: str | None = None
+    video_model: str = "gemini-3.5-flash-lite"
+    video_eur_per_m_in: float = 0.30
+    video_eur_per_m_out: float = 2.50
+    video_daily_eur: float = 5.0
+    video_member_daily_eur: float = 2.0
 
     @property
     def db_path(self) -> Path:
@@ -166,4 +176,11 @@ def load() -> Settings:
         download_url=download_url,
         download_token=os.environ.get("SMT_DOWNLOAD_TOKEN") or None,
         download_max_mb=_int("SMT_DOWNLOAD_MAX_MB", 2048),
+        library_url=(os.environ.get("SMT_LIBRARY_URL") or "").strip().rstrip("/") or None,
+        library_token=os.environ.get("SMT_LIBRARY_OPERATOR_TOKEN") or None,
+        video_model=os.environ.get("SMT_VIDEO_MODEL") or "gemini-3.5-flash-lite",
+        video_eur_per_m_in=_float("SMT_VIDEO_EUR_PER_M_IN", 0.30),
+        video_eur_per_m_out=_float("SMT_VIDEO_EUR_PER_M_OUT", 2.50),
+        video_daily_eur=_float("SMT_VIDEO_DAILY_EUR", 5.0),
+        video_member_daily_eur=_float("SMT_VIDEO_MEMBER_DAILY_EUR", 2.0),
     )
