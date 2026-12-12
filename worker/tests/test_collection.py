@@ -325,6 +325,13 @@ class CollectionTests(Base):
         item = self.db.one("select * from collection_item where collection_id = ?", (out["import_id"],))
         self.assertEqual((item["status"], item["attempts"]), ("queued", 1))
         self.assertIn("refuses this server's route", col.status(col.get("awghub", out["import_id"], "awghub:jim"))["warning"])
+        # The route passes again: the video is done and the warning is gone.
+        col.youtube = fake_youtube({"vid00000000": info("vid00000000")}, [], self.calls)
+        self.db.run("update collection_item set next_at = 0")
+        self.run_all(col)
+        status = col.status(col.get("awghub", out["import_id"], "awghub:jim"))
+        self.assertEqual(status["done"], 1)
+        self.assertNotIn("warning", status)
 
     def test_profile_links_are_listed_as_skipped(self):
         videos = {"vid00000000": info("vid00000000", description="https://www.instagram.com/kanal und "

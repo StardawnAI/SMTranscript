@@ -856,6 +856,8 @@ class Collections:
             links = self._links(row, vid, info.get("description")) if opts.links else []
             record = self._record(info, vid, segments, language, auto, frames, model, opts, links, row)
             self.library.save(row["library"], row["library_name"], [record])
+            if (row["warning"] or "").startswith(("YouTube refuses", "listing waits")):
+                self._set(row["id"], warning=None)  # it works again: the old warning would mislead
             self._item(row, item, status="done", title=info.get("title"), duration_s=duration,
                        reason=item["reason"] if item["reason"] and item["reason"].startswith("no picture") else None)
         except JobError as exc:
