@@ -75,6 +75,11 @@ class Settings:
     video_eur_per_m_out: float = 2.50
     video_daily_eur: float = 5.0
     video_member_daily_eur: float = 2.0
+    # Jim's ServerView (serverview.py): where the imports' status goes, its push token,
+    # and whose imports it shows (`tenant:member,...`).
+    serverview_url: str | None = None
+    serverview_token: str | None = None
+    serverview_members: str = ""
 
     @property
     def db_path(self) -> Path:
@@ -183,4 +188,7 @@ def load() -> Settings:
         video_eur_per_m_out=_float("SMT_VIDEO_EUR_PER_M_OUT", 2.50),
         video_daily_eur=_float("SMT_VIDEO_DAILY_EUR", 5.0),
         video_member_daily_eur=_float("SMT_VIDEO_MEMBER_DAILY_EUR", 2.0),
+        serverview_url=(os.environ.get("SMT_SERVERVIEW_URL") or "").strip() or None,
+        serverview_token=(os.environ.get("SMT_SERVERVIEW_TOKEN") or "").strip() or None,
+        serverview_members=os.environ.get("SMT_SERVERVIEW_MEMBERS", ""),
     )

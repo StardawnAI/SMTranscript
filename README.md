@@ -193,19 +193,19 @@ the pictures themselves to the answer as MCP image content (up to 10), so a mode
 With a library key, every transcript and post text the tools fetch is kept as text in your
 own database, and four more tools work with it:
 
-| Tool | What it does |
-| --- | --- |
+| Tool             | What it does                                                                                       |
+| ---------------- | -------------------------------------------------------------------------------------------------- |
 | `library_search` | Finds kept texts by words (word beginnings, accents ignored, all words must occur), with a snippet |
-| `library_list` | What is kept, newest first: link, platform, author, title, date, length; pages with `before` |
-| `library_get` | One kept text in full, with its timed segments, by id or link |
-| `library_delete` | Deletes one kept text, by id or link |
+| `library_list`   | What is kept, newest first: link, platform, author, title, date, length; pages with `before`       |
+| `library_get`    | One kept text in full, with its timed segments, by id or link                                      |
+| `library_delete` | Deletes one kept text, by id or link                                                               |
 
 Set two variables where the server starts:
 
-| Variable | Value |
-| --- | --- |
+| Variable                   | Value                                                   |
+| -------------------------- | ------------------------------------------------------- |
 | `SMTRANSCRIPT_LIBRARY_URL` | `https://smtranscript-library.jim-presting.workers.dev` |
-| `SMTRANSCRIPT_LIBRARY_KEY` | Your key, `sml_...`, from the operator |
+| `SMTRANSCRIPT_LIBRARY_KEY` | Your key, `sml_...`, from the operator                  |
 
 What is kept: the link, platform, author, title, date, duration, language, the text with its
 timed segments, and for a picture post its caption and the text read off its pictures.
@@ -358,16 +358,16 @@ docker run -d -p 127.0.0.1:47821:8765 -e SMT_API_KEYS=me:<a long random key> \
   -v smtranscript-data:/data smtranscript-worker
 ```
 
-| Route                                                                          |                                                                         |
-| ------------------------------------------------------------------------------ | ----------------------------------------------------------------------- |
+| Route                                                                                     |                                                                                                                                |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | `POST /v1/jobs` `{url, language?, route?, asr?, asr_model?, priority?, idempotency_key?}` | a video → `202 {job_id}` (the same request again: the same job); with `"kind": "images"` the text on an Instagram picture post |
-| `POST /v1/profile-imports` `{url, max_items, since?, until?, include_images?, …}`               | an account → `202 {job_id}`; its result lists every post with its `kind` and job |
-| `GET /v1/jobs/{id}`                                                            | status, error class, `retry_after_s`                                    |
-| `GET /v1/jobs/{id}/result`                                                     | the result (`schema_version` 1.0), or `202` while it is not done        |
-| `POST /v1/jobs/{id}/cancel`                                                    | stop it; what is stored stays                                           |
-| `GET /v1/artifacts/{id}`                                                       | a stored file (video, captions)                                         |
-| `GET /v1/routes`, `POST /v1/routes/unblock`                                    | pauses and blocks per platform and route; unblocking needs an admin key |
-| `GET /healthz`, `GET /readyz`                                                  | liveness; readiness with database, ffmpeg, disk and the Whisper model   |
+| `POST /v1/profile-imports` `{url, max_items, since?, until?, include_images?, …}`         | an account → `202 {job_id}`; its result lists every post with its `kind` and job                                               |
+| `GET /v1/jobs/{id}`                                                                       | status, error class, `retry_after_s`                                                                                           |
+| `GET /v1/jobs/{id}/result`                                                                | the result (`schema_version` 1.0), or `202` while it is not done                                                               |
+| `POST /v1/jobs/{id}/cancel`                                                               | stop it; what is stored stays                                                                                                  |
+| `GET /v1/artifacts/{id}`                                                                  | a stored file (video, captions)                                                                                                |
+| `GET /v1/routes`, `POST /v1/routes/unblock`                                               | pauses and blocks per platform and route; unblocking needs an admin key                                                        |
+| `GET /healthz`, `GET /readyz`                                                             | liveness; readiness with database, ffmpeg, disk and the Whisper model                                                          |
 
 Every call but the health checks needs `Authorization: Bearer <key>`; another caller's jobs and
 files answer 404. Settings are environment variables (`SMT_WARP_PROXY`, `SMT_ROUTE_TIKTOK`,
@@ -402,6 +402,11 @@ user; an import that reaches it goes on the next day. The prices it reckons with
 `SMT_VIDEO_EUR_PER_M_IN` and `_OUT` (defaults: the published USD prices of gemini-3.5-flash-lite,
 0.30 and 2.50 per million tokens, read 2026-12-12). The worker needs `SMT_LIBRARY_URL`,
 `SMT_LIBRARY_OPERATOR_TOKEN` and `SMT_GEMINI_API_KEY`.
+
+With `SMT_SERVERVIEW_URL`, `SMT_SERVERVIEW_TOKEN` and `SMT_SERVERVIEW_MEMBERS` (`tenant:member,...`)
+the worker posts those users' imports to ServerView's Courses tab (job `smtranscript-imports`,
+`POST /agent/v1/push/pipeline`): when an import changes, at most once a minute, and otherwise once
+an hour.
 
 ## Downloading a video
 

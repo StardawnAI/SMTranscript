@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
 import tempfile
 import unittest
@@ -543,6 +544,82 @@ class PageTests(unittest.TestCase):
         with self.assertRaises(JobError) as ctx:
             collection.fetch_page("https://example.org/f.pdf", opener, self.public)
         self.assertIn("application/pdf", str(ctx.exception))
+
+
+class ServerViewTests(Base):
+    """The imports' status reaches ServerView's Courses tab: on change, else hourly, never in a burst."""
+
+    def setUp(self):
+        super().setUp()
+        self.sent, self.now, self.answer = [], 1_000_000.0, 204
+
+    def board(self, col, members=(("awghub", "awghub:jim"),)):
+        from smt.serverview import ServerView
+
+        test = self
+
+        class Resp:
+            def __init__(self):
+                self.status = test.answer
+
+            def __enter__(self):
+                if test.answer >= 400:
+                    raise urllib.error.HTTPError("u", test.answer, "down", Message(), None)
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def opener(req, timeout):
+            self.sent.append((req.full_url, dict(req.header_items()), json.loads(req.data)))
+            return Resp()
+
+        return ServerView(col, "https://sv.example/", "tok", list(members), opener=opener, clock=lambda: self.now)
+
+    def test_status_goes_out_on_change_and_hourly_only(self):
+        col = self.make({v: info(v) for v in ids(2)})
+        sv = self.board(col)
+        out = col.submit("awghub", self.body())
+        col.submit("awghub", {**self.body(), "member": "awghub:somebody-else"})
+        self.assertTrue(sv.tick())
+        url, headers, body = self.sent[-1]
+        self.assertEqual(url, "https://sv.example/agent/v1/push/pipeline")
+        self.assertEqual(headers["Authorization"], "Bearer tok")
+        self.assertEqual(body["kind"], "smtranscript-imports")
+        self.assertEqual([i["import_id"] for i in body["imports"]], [out["import_id"]])  # only the shown hub user
+        self.assertEqual(body["imports"][0]["folder"], "Tutorials")
+        self.run_all(col)
+        self.now += 10
+        self.assertFalse(sv.tick())  # changed, but within a minute of the last send
+        self.now += 60
+        self.assertTrue(sv.tick())
+        self.assertEqual(self.sent[-1][2]["imports"][0]["status"], "completed")
+        self.now += 120
+        self.assertFalse(sv.tick())  # nothing changed
+        self.now += 3479
+        self.assertFalse(sv.tick())
+        self.now += 2
+        self.assertTrue(sv.tick())  # the hourly heartbeat
+        self.assertEqual(len(self.sent), 3)
+
+    def test_a_hub_that_is_down_is_retried_a_minute_later_not_at_once(self):
+        col = self.make({v: info(v) for v in ids(1)})
+        col.submit("awghub", self.body())
+        sv = self.board(col)
+        self.answer = 502
+        with self.assertLogs("smt.serverview", "WARNING"):
+            self.assertFalse(sv.tick())
+        self.now += 15
+        self.assertFalse(sv.tick())
+        self.assertEqual(len(self.sent), 1)
+        self.answer = 204
+        self.now += 60
+        self.assertTrue(sv.tick())
+
+    def test_members_setting(self):
+        from smt.serverview import members_from
+        self.assertEqual(members_from(" awghub:user:abc , starbase:user:x,bad,"),
+                         [("awghub", "user:abc"), ("starbase", "user:x")])
 
 
 if __name__ == "__main__":

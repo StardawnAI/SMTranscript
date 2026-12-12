@@ -202,6 +202,10 @@ class Engine:
             Prices(settings.video_model, settings.video_eur_per_m_in, settings.video_eur_per_m_out,
                    settings.video_daily_eur, settings.video_member_daily_eur),
             self.model_keys.get("gemini"))
+        from .serverview import ServerView, members_from
+        members = members_from(settings.serverview_members)
+        self.serverview = (ServerView(self.collections, settings.serverview_url, settings.serverview_token, members)
+                           if settings.serverview_url and settings.serverview_token and members else None)
 
     # ------------------------------------------------------------------
     # Accepting work
@@ -1227,8 +1231,12 @@ class Engine:
         for t in threads:
             t.start()
         threads.append(self.collections.start())
+        if self.serverview:
+            threads.append(self.serverview.start())
         return threads
 
     def stop(self):
         self._stop.set()
         self.collections.stop()
+        if self.serverview:
+            self.serverview.stop()
