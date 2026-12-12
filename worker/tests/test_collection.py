@@ -297,6 +297,24 @@ class CollectionTests(Base):
         self.assertEqual((item["status"], item["attempts"]), ("queued", 1))
         self.assertGreater(item["next_at"], 0)
 
+    def test_short_links_to_one_page_keep_it_once(self):
+        videos = {"vid00000000": info("vid00000000", description="https://go.example/a1"),
+                  "vid00000001": info("vid00000001", description="https://go.example/b2")}
+
+        def page(url):
+            return {"title": "Update", "text": "How to update. " * 10,
+                    "final_url": "https://docs.example/update?utm_source=yt&utm_medium=x&v=2"}
+
+        col = self.make(videos, page=page)
+        col.submit("awghub", self.body())
+        self.run_all(col)
+        pages = [i for _, items in self.lib.saved for i in items if i["kind"] == "page"]
+        self.assertEqual([p["url"] for p in pages], ["https://docs.example/update?v=2"])
+        self.assertEqual(pages[0]["meta"]["linked_as"], "https://go.example/a1")
+        second = self.db.one("select status, reason from collection_link where url = 'https://go.example/b2'")
+        self.assertEqual(second["status"], "saved")
+        self.assertIn("the same page", second["reason"])
+
     def test_a_bot_check_is_the_route_not_the_video(self):
         from smt.errors import classify
         err = classify(Exception("ERROR: [youtube] x: Sign in to confirm you\u2019re not a bot. This helps"))

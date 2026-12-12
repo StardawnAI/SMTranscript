@@ -239,6 +239,16 @@ def not_text_host(url: str) -> bool:
     return any(host == h or host.endswith("." + h) for h in NOT_TEXT_HOSTS)
 
 
+def page_key(url: str) -> str:
+    """The address a page is kept under: where its links ended, without the
+    tracking parameters - a channel's per-video short links to one page then
+    keep it once."""
+    parsed = urllib.parse.urlparse(url)
+    query = [(k, v) for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=True)
+             if not k.lower().startswith(("utm_", "fbclid", "gclid", "mc_", "ref", "_hs"))]
+    return urllib.parse.urlunparse(parsed._replace(query=urllib.parse.urlencode(query), fragment=""))
+
+
 def export_url(url: str) -> str:
     """Google's own plain-text export of a public document, else the link itself."""
     m = re.match(r"^https?://docs\.google\.com/(document|presentation|spreadsheets)/d/([\w-]{20,})", url)
@@ -913,13 +923,22 @@ class Collections:
             status, reason = "skipped", None
             try:
                 page = self.page(link)
-                self.library.save(row["library"], row["library_name"], [{
-                    "url": link, "platform": "web", "kind": "page", "title": page.get("title") or link,
-                    "text": page["text"], "folder": row["folder"],
-                    "meta": {"source": "video_description", "linked_from": f"https://www.youtube.com/watch?v={vid}",
-                             **({"read_from": page["final_url"]} if page.get("final_url") not in (None, link) else {})},
-                }])
-                status = "saved"
+                # A Google export address is not where a person reads the document.
+                key = link if export_url(link) != link else page_key(page.get("final_url") or link)
+                if self.db.one("select 1 from collection_link where collection_id = ? and url = ? and status in ('saved', 'kept')",
+                               (row["id"], key)):
+                    status, reason = "saved", f"the same page as {key}"
+                else:
+                    self.library.save(row["library"], row["library_name"], [{
+                        "url": key, "platform": "web", "kind": "page", "title": page.get("title") or key,
+                        "text": page["text"], "folder": row["folder"],
+                        "meta": {"source": "video_description", "linked_from": f"https://www.youtube.com/watch?v={vid}",
+                                 **({"linked_as": link} if key != link else {})},
+                    }])
+                    status = "saved"
+                    if key != link:
+                        self.db.run("insert or ignore into collection_link (collection_id, url, status, reason, video_id)"
+                                    " values (?, ?, 'kept', null, ?)", (row["id"], key, vid))
             except JobError as exc:
                 if exc.cls == "network":
                     raise

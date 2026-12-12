@@ -101,7 +101,8 @@ export function normalize(raw, itemBytes) {
   const item = {
     url,
     platform: /^[a-z]{2,32}$/.test(raw.platform || '') ? raw.platform : 'other',
-    kind: raw.kind === 'post' ? 'post' : 'video',
+    // A page: the text of a web page a video description links to (imports).
+    kind: ['post', 'page'].includes(raw.kind) ? raw.kind : 'video',
     external_id: short(raw.external_id, 200),
     title: short(raw.title, 500),
     author: short(raw.author, 200),
