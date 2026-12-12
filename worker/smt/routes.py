@@ -29,6 +29,7 @@ from .errors import JobError
 COOLDOWN_DEFAULT_S = 15 * 60
 BREAKER_FAILURES = 3
 BREAKER_COOLDOWN_S = 10 * 60
+YOUTUBE_CHALLENGE_S = 15 * 60
 
 
 class Routes:
@@ -118,6 +119,10 @@ class Routes:
         if error.cls == "rate_limited":
             wait = error.retry_after or COOLDOWN_DEFAULT_S
             self._upsert(key, cooldown_until=time.time() + wait, last_error=str(error)[:500])
+        elif error.cls == "challenge" and platform == "youtube":
+            # YouTube's "confirm you're not a bot" is about the address at this
+            # moment, not an account: a WARP address passes again after a pause.
+            self._upsert(key, cooldown_until=time.time() + YOUTUBE_CHALLENGE_S, last_error=str(error)[:500])
         elif error.cls == "challenge":
             self._upsert(key, blocked=1, last_error=str(error)[:500])
         elif error.cls in ("network", "route_down", "unavailable"):

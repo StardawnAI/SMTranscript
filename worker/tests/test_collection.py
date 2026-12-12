@@ -376,6 +376,21 @@ class CollectionTests(Base):
         self.assertEqual(status["done"], 1)
 
 
+class RouteTests(unittest.TestCase):
+    def test_a_youtube_bot_check_pauses_the_route_and_never_blocks_it(self):
+        from smt.routes import Routes
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            db = Db(Path(tmp) / "r.db")
+            routes = Routes(db, {"direct": None, "warp": "socks5://x"}, {"youtube": 2.0, "instagram": 5.0})
+            routes.record("youtube", "warp", JobError("challenge", "Sign in to confirm you're not a bot"))
+            state = routes._state("youtube:warp")
+            self.assertEqual(state["blocked"], 0)
+            self.assertGreater(state["cooldown_until"], 0)
+            routes.record("instagram", "warp", JobError("challenge", "checkpoint"))
+            self.assertEqual(routes._state("instagram:warp")["blocked"], 1)
+            db.conn.close()
+
+
 class ProviderTests(Base):
     def test_no_credit_pauses_the_import_and_costs_nothing(self):
         videos = {v: info(v) for v in ids(3)}
