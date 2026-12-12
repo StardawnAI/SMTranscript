@@ -50,21 +50,25 @@ def parse(data: str, ext: str) -> list[dict]:
             {"start_ms": int(u["start_time"]), "end_ms": int(u["end_time"]), "text": _clean_text(u["text"])}
             for u in lines if u.get("text")
         ]
-    segments = []
+    # Rolling captions (YouTube's automatic ones) repeat the previous cue's lines at the top
+    # of the next cue; those lines are dropped, and a cue with nothing new extends the last.
+    out: list[dict] = []
+    before: list[str] = []
     for block in re.split(r"\r?\n\s*\r?\n", data.replace("﻿", "")):
         lines = [l for l in block.splitlines() if l.strip()]
         for i, line in enumerate(lines):
             if "-->" in line:
                 start, end = line.split("-->", 1)
-                text = _clean_text(" ".join(lines[i + 1:]))
-                if text:
-                    segments.append({"start_ms": _ms(start), "end_ms": _ms(end.split()[0]), "text": text})
+                cue = [t for t in (_clean_text(l) for l in lines[i + 1:]) if t]
+                k = 0
+                while k < len(cue) and cue[k] in before:
+                    k += 1
+                if cue:
+                    before = cue
+                end_ms = _ms(end.split()[0])
+                if cue[k:]:
+                    out.append({"start_ms": _ms(start), "end_ms": end_ms, "text": " ".join(cue[k:])})
+                elif cue and out:
+                    out[-1]["end_ms"] = max(out[-1]["end_ms"], end_ms)
                 break
-    # Rolling captions repeat the previous line as the first one of the next cue.
-    out = []
-    for seg in segments:
-        if out and seg["text"] == out[-1]["text"]:
-            out[-1]["end_ms"] = max(out[-1]["end_ms"], seg["end_ms"])
-        else:
-            out.append(seg)
     return out

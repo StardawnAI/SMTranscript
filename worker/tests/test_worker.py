@@ -314,6 +314,25 @@ class CaptionsTest(unittest.TestCase):
         self.assertEqual([captions.language(c) for c in ("deu-DE", "eng-US", "de", "pt_BR", None)],
                          ["de", "en", "de", "pt", None])
 
+    def test_youtube_rolling_auto_captions_say_each_line_once(self):
+        # YouTube's automatic captions: every cue repeats the line before it, and a 10 ms
+        # cue holds only that line, so a plain read says every line two or three times.
+        vtt = ("WEBVTT\nKind: captions\nLanguage: de\n\n"
+               "00:00:00.160 --> 00:00:02.869 align:start position:0%\n\n"
+               "Ich<00:00:00.480><c> würde</c><00:00:00.640><c> zwar</c>\n\n"
+               "00:00:02.869 --> 00:00:02.879 align:start position:0%\n"
+               "Ich würde zwar\n \n\n"
+               "00:00:02.879 --> 00:00:05.110 align:start position:0%\n"
+               "Ich würde zwar\n"
+               "jeden<00:00:03.200><c> Schalter</c>\n\n"
+               "00:00:05.110 --> 00:00:05.120 align:start position:0%\n"
+               "jeden Schalter\n \n\n"
+               "00:00:05.120 --> 00:00:07.000 align:start position:0%\n"
+               "jeden Schalter\n"
+               "ablecken.<00:00:05.500><c> Allerdings</c>\n")
+        text = " ".join(s["text"] for s in captions.parse(vtt, "vtt"))
+        self.assertEqual(text, "Ich würde zwar jeden Schalter ablecken. Allerdings")
+
 
 class QualityTest(unittest.TestCase):
     def test_flags(self):
