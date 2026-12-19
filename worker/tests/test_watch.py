@@ -64,7 +64,7 @@ class WatchTest(unittest.TestCase):
 
     def settle(self):
         """Runs the watch loop and the engine until nothing moves."""
-        for _ in range(60):
+        for _ in range(400):
             moved = self.watches.tick()
             moved = self.engine.run_once(("fetch", "profile")) or moved
             moved = self.engine.run_once(("asr",)) or moved
@@ -140,6 +140,14 @@ class WatchTest(unittest.TestCase):
         for _ in range(3):  # the loop ticks on every 30 s
             self.watches.tick()
         self.assertEqual([i["external_id"] for _, i in self.library.saved], ["9"])
+
+    def test_a_long_gap_is_filled_in_one_run_not_cut_at_a_page(self):
+        # immo.dommi: 50 days since the last import, a reel a day; the first run kept only 30.
+        self.engine.s = self.engine.s.__class__(**{**self.engine.s.__dict__, "max_profile_items": 1000})
+        self.fake.profile_items = [post(n, n * 0.9) for n in range(1, 61)]
+        self.add(since=(dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=60)).date().isoformat())
+        self.settle()
+        self.assertEqual(len(self.library.saved), 60)
 
     def test_the_same_account_and_folder_is_one_watch(self):
         a = self.add(every_hours=24)

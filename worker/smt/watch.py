@@ -33,7 +33,7 @@ MAX_EVERY_H = 24.0 * 30
 MAX_ATTEMPTS = 5
 FIRST_DAYS = 14        # a new watch without `since` starts this many days back
 OVERLAP_DAYS = 3       # each run lists from a little before the newest post seen
-RUN_ITEMS = 30         # posts listed per run at most
+RUN_ITEMS = 300        # posts listed per run at most: a gap of months fits in one run
 MAX_WATCHES = 50       # per hub user
 DONE = {"completed", "partial", "failed", "cancelled"}
 
@@ -185,7 +185,7 @@ class Watches:
         since = dt.datetime.fromtimestamp((row["newest_at"] or now) - OVERLAP_DAYS * 86400, dt.timezone.utc)
         try:
             job, _ = self.engine.submit_profile(row["tenant"], row["url"], {
-                "max_items": RUN_ITEMS, "since": since.date().isoformat(), "member": row["member"],
+                "max_items": self._run_items(), "since": since.date().isoformat(), "member": row["member"],
                 **({"language": opts["language"]} if opts.get("language") else {})},
                 idem=f"watch:{row['id']}:{row['runs'] + 1}")
         except JobError as err:
@@ -197,6 +197,9 @@ class Watches:
         for post in self.db.all("select * from watch_post where watch_id = ? and state = 'retry'", (row["id"],)):
             self._submit_post(row, post)
         return True
+
+    def _run_items(self) -> int:
+        return min(RUN_ITEMS, self.engine.s.max_profile_items)
 
     def _collect(self, row: dict) -> bool:
         job = self.db.one("select * from job where id = ?", (row["run_job"],))
@@ -221,8 +224,11 @@ class Watches:
                  taken, (video.get("caption") or "")[:20000] or None, now, now))
         if job["status"] in DONE:
             err = result.get("error") if job["status"] != "completed" else None
+            listed = len(result.get("videos") or [])
+            cut = (f"the listing stopped at {listed} posts; older ones after the start date were not listed"
+                   if listed >= self._run_items() else None)
             self._set(row["id"], run_job=None, newest_at=newest,
-                      last_error=f"{err['class']}: {err['message']}"[:500] if err else None)
+                      last_error=(f"{err['class']}: {err['message']}"[:500] if err else cut))
             return True
         if newest != row["newest_at"]:
             self._set(row["id"], newest_at=newest)
