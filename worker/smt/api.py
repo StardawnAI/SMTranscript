@@ -9,6 +9,10 @@
   POST /v1/collections               YouTube channels/playlists into a library folder -> 202 {import_id}
   GET  /v1/collections?member=       a hub user's imports and today's picture budget
   GET  /v1/collections/<id>?member=  one import; POST .../confirm {max_eur}, POST .../cancel
+  POST /v1/watches                   watch an Instagram/TikTok account into a library folder
+                                     {url, folder, every_hours, since, language, library, member}
+  GET  /v1/watches?member=           a hub user's watched accounts
+  GET  /v1/watches/<id>?member=      one; POST .../run (list it now), POST .../remove
   GET  /v1/jobs/{id}                 status, error class, when to ask again
   GET  /v1/jobs/{id}/result          the transcript and the stored files, or 202 while not done
   POST /v1/jobs/{id}/cancel
@@ -128,6 +132,23 @@ def make_handler(engine: Engine):
                         return self._send(200, engine.collections.cancel(row))
                     if not m.group(2) and method == "GET":
                         return self._send(200, engine.collections.status(row))
+                if path == "/v1/watches" and method == "POST":
+                    return self._send(202, engine.watches.add(key.tenant, self._body()))
+                if path == "/v1/watches" and method == "GET":
+                    member = parse_qs(urlparse(self.path).query).get("member", [None])[0]
+                    return self._send(200, {"watches": engine.watches.mine(key.tenant, member)})
+                m = re.fullmatch(r"/v1/watches/(wat_[0-9a-f]{24})(/run|/remove)?", path)
+                if m:
+                    member = parse_qs(urlparse(self.path).query).get("member", [None])[0]
+                    row = engine.watches.get(key.tenant, m.group(1), member)
+                    if not row:
+                        return self._error(404, "not_found", "no such watched account")
+                    if m.group(2) == "/run" and method == "POST":
+                        return self._send(200, engine.watches.run_now(row))
+                    if m.group(2) == "/remove" and method == "POST":
+                        return self._send(200, engine.watches.remove(row))
+                    if not m.group(2) and method == "GET":
+                        return self._send(200, engine.watches.status(row))
                 if method == "GET" and path == "/v1/routes":
                     return self._send(200, {"routes": engine.routes.states(admin=key.admin)})
                 if method == "POST" and path == "/v1/routes/unblock":

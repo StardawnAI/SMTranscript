@@ -388,6 +388,33 @@ class EngineTest(unittest.TestCase):
     def job(self, job_id):
         return self.engine.db.one("select * from job where id = ?", (job_id,))
 
+    # -- route fallback (immo.dommi 2026-12-19: Instagram sent the Hetzner
+    #    address to the login page, WARP got through) ----------------------
+
+    def test_a_refused_route_hands_the_job_to_warp_once(self):
+        self.fake.resolve_errors = [JobError("login_required", "Redirected to login page.")]
+        job, _ = self.engine.submit_video("alice", IG)
+        self.drain()
+        row = self.job(job["id"])
+        self.assertEqual((row["status"], row["route"]), ("completed", "warp"), row["error"])
+        self.assertEqual(self.fake.proxies[:2], [None, "http://warp:1080"])
+        self.assertIn("route_switched: direct answered login_required, trying warp", row["warnings"])
+
+    def test_warp_refused_too_ends_the_job_without_ping_pong(self):
+        self.fake.resolve_errors = [JobError("login_required", "login page")] * 3
+        job, _ = self.engine.submit_video("alice", IG)
+        self.drain()
+        row = self.job(job["id"])
+        self.assertEqual((row["status"], row["error_class"]), ("failed", "login_required"))
+        self.assertEqual(self.fake.proxies, [None, "http://warp:1080"])
+
+    def test_a_route_the_caller_named_is_kept(self):
+        self.fake.resolve_errors = [JobError("login_required", "login page")]
+        job, _ = self.engine.submit_video("alice", IG, {"route": "direct"})
+        self.drain()
+        row = self.job(job["id"])
+        self.assertEqual((row["status"], row["route"]), ("failed", "direct"))
+
     # -- accepting --------------------------------------------------------
 
     def test_idempotent_submit(self):
@@ -627,6 +654,9 @@ class EngineTest(unittest.TestCase):
     # -- when it goes wrong -----------------------------------------------
 
     def test_429_cools_the_route_down_across_a_restart(self):
+        # A machine with no second route: the job waits on its own.
+        self.engine.db.conn.close()
+        self.engine = self.make(routes={"direct": None})
         self.fake.resolve_errors = [JobError("rate_limited", "HTTP Error 429", retry_after=300)]
         job, _ = self.engine.submit_video("alice", TT)
         self.drain()
@@ -641,6 +671,8 @@ class EngineTest(unittest.TestCase):
         restarted.routes.check("instagram", "direct")
 
     def test_challenge_blocks_until_unblocked(self):
+        self.engine.db.conn.close()
+        self.engine = self.make(routes={"direct": None})
         self.fake.resolve_errors = [JobError("challenge", "TikTok is requiring login")]
         a, _ = self.engine.submit_video("alice", TT)
         self.drain()

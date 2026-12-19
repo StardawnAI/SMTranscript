@@ -8,10 +8,13 @@ const encoder = new TextEncoder();
 const reply = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 const fail = (message, status = 400) => Object.assign(new Error(message), { status });
 
-export function validateSource(source) {
+// ownHosts: our own download store, where the worker puts the pieces of an
+// audio track the platform has no single file for (SOURCE_HOSTS, exact names).
+export function validateSource(source, ownHosts = []) {
   const url = new URL(source.url);
   if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443') ||
       !(CDN_HOSTS.some(host => url.hostname === host || url.hostname.endsWith(`.${host}`)) ||
+        ownHosts.includes(url.hostname) ||
         /^v[0-9]+(?:-[a-z0-9]+)+\.tiktok\.com$/.test(url.hostname))) {
     throw fail('Source must be an approved HTTPS media CDN.');
   }
@@ -194,7 +197,7 @@ export default {
     let budgetAlert = false;
     try {
       const input = await boundedJson(request, 24 * 1024);
-      const source = validateSource(input.source);
+      const source = validateSource(input.source, String(env.SOURCE_HOSTS || '').split(',').map(h => h.trim()).filter(Boolean));
       if (!/^[a-f0-9]{64}$/.test(input.id || '') || !/^gsk_[A-Za-z0-9]+$/.test(request.headers.get('X-Groq-Key') || '') ||
           (input.language && !/^[a-z]{2,3}$/.test(input.language)) ||
           (input.member !== undefined && input.member !== null && !/^[A-Za-z0-9][A-Za-z0-9:_.@-]{0,160}$/.test(input.member))) {

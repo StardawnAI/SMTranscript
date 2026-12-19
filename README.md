@@ -408,6 +408,26 @@ the worker posts those users' imports to ServerView's Courses tab (job `smtransc
 `POST /agent/v1/push/pipeline`): when an import changes, at most once a minute, and otherwise once
 an hour.
 
+## Watching Instagram and TikTok accounts
+
+`watch_account` (hub, MCP 3.10.0, worker 1.12.0) puts an account on the user's watchlist: every
+`every_hours` hours (default 24, at least 1) the worker lists its newest posts, and every post whose
+id the watch has not seen yet is transcribed and saved, with its caption, into the library folder.
+A failed transcription is tried again on the following runs, five times in all; after that the post
+is kept with its caption and the reason. `watch_status` lists the watches with what is saved, still
+working, waiting for another try or given up; it runs one at once (`run_now`) or removes it.
+
+How a reel's sound reaches the speech recognition (decision SA-D10): the platform's single media
+file streams through the Cloudflare relay, its duration read from the file head, the MP4 index or
+the DASH `sidx`. Where there is no such file (split DASH or HLS streams, over 900 s or 25 MB), the
+worker fetches the audio only, cuts it into pieces of at most 10 minutes and hands each to the relay
+through a one-hour link of the download store (`SMT_DOWNLOAD_URL`; the relay takes that host from
+`SOURCE_HOSTS`). Instagram serves some reels to logged-out visitors without any sound: a hub user's
+own session in `SMT_MEMBER_COOKIES_DIR/<tenant>_<member>/instagram.txt` (Netscape cookie file, `:`
+written as `_`) is used for that user's jobs and nobody else's. A job whose route the platform
+refuses (login page, challenge, 429, route down) tries the other route once - WARP after direct,
+direct after WARP - unless its caller named the route.
+
 ## Downloading a video
 
 `download_video` takes a link to one video (YouTube watch, `youtu.be`, shorts or live; TikTok;

@@ -45,6 +45,7 @@ from .asr import Asr, OpenAiAsr, extract_audio, has_audio
 from .config import Settings
 from .db import TERMINAL, Db
 from .errors import ACTIONS, JobError, classify
+from .relay import MODEL as MODEL_RELAY, NO_SINGLE_FILE
 from .routes import Routes
 
 LOG = logging.getLogger("smt.engine")
@@ -202,6 +203,8 @@ class Engine:
             Prices(settings.video_model, settings.video_eur_per_m_in, settings.video_eur_per_m_out,
                    settings.video_daily_eur, settings.video_member_daily_eur),
             self.model_keys.get("gemini"))
+        from .watch import Watches
+        self.watches = Watches(self, self.collections.library)
         from .serverview import ServerView, members_from
         members = members_from(settings.serverview_members)
         self.serverview = (ServerView(self.collections, settings.serverview_url, settings.serverview_token, members)
@@ -461,9 +464,38 @@ class Engine:
             self._sweep_parents()  # the import ends with its last video, not at the next heartbeat
         return True
 
+    # What a route answers when the platform refuses that address, not the
+    # video: another route may well get through.
+    ROUTE_REFUSALS = {"login_required", "challenge", "rate_limited", "route_down"}
+
+    def _other_route(self, job: dict, err: JobError) -> str | None:
+        """The route a job tries next when its route was refused: WARP after
+        direct, direct after WARP; each at most once per job, and never for a
+        job whose caller named its route."""
+        if err.cls not in self.ROUTE_REFUSALS or not job.get("route"):
+            return None
+        opts = json.loads(job["options"] or "{}")
+        if opts.get("route"):
+            return None
+        tried = set(opts.get("routes_tried") or []) | {job["route"]}
+        for route in (["warp"] if job["route"] != "warp" else []) + ["direct"]:
+            if route in self.s.routes and route not in tried:
+                return route
+        return None
+
     def _failed(self, job: dict, err: JobError):
         LOG.warning("job %s: %s (%s)", job["id"], err.cls, str(err)[:200])
         base = {"error_class": err.cls, "error": str(err)[:2000]}
+        other = self._other_route(job, err)
+        if other:
+            opts = json.loads(job["options"] or "{}")
+            opts["routes_tried"] = sorted(set(opts.get("routes_tried") or []) | {job["route"]})
+            self._warn(job["id"], f"route_switched: {job['route']} answered {err.cls}, trying {other}")
+            # Another way out is not another attempt: the video did nothing wrong.
+            self.db.run("update job set attempts = max(0, attempts - 1), options = ? where id = ?",
+                        (json.dumps(opts), job["id"]))
+            self._set(job["id"], status="retry_wait", next_at=_now(), route=other, **base)
+            return
         if err.cls == "challenge":
             self._set(job["id"], status="blocked", next_at=_now() + 365 * 86400, **base)
         elif err.cls == "rate_limited":
@@ -587,7 +619,8 @@ class Engine:
         tmp_root = self.s.tmp_dir / job["id"]
         cookie_dir = tmp_root / "session"
         cookie_dir.mkdir(parents=True, exist_ok=True)
-        cookiefile = self.fetch.cookie_copy(self.s.cookies_dir, platform, cookie_dir)
+        cookiefile = (self._member_session(job, platform, cookie_dir)
+                      or self.fetch.cookie_copy(self.s.cookies_dir, platform, cookie_dir))
         try:
             # Resolved and downloaded in one session: the media addresses only
             # work with the cookies their resolution got (see fetch.Session).
@@ -616,9 +649,20 @@ class Engine:
                     if opts["asr_model"].startswith("groq:"):
                         identity = hashlib.sha256(json.dumps([job["tenant"], target.canonical_url,
                             media["part"], opts["asr_model"], opts["language"]]).encode()).hexdigest()
-                        with self.routes.request(platform, route):
-                            result = self.relay.transcribe(ses.remote_source(info), identity, opts["language"],
-                                                           f"{job['tenant']}:{job['member']}" if job["member"] else None)
+                        member = f"{job['tenant']}:{job['member']}" if job["member"] else None
+                        try:
+                            with self.routes.request(platform, route):
+                                result = self.relay.transcribe(ses.remote_source(info), identity, opts["language"], member)
+                        except JobError as err:
+                            if err.cls != NO_SINGLE_FILE:
+                                raise
+                            got = self._download_one(platform, route, info, tmp, ses)
+                            result = self._relay_in_pieces(got["video"], tmp, identity, opts["language"], member,
+                                                           target.canonical_url, str(err))
+                            if result["status"] == "no_audio":
+                                self._warn(job["id"], "no_sound: the platform sent this video without a sound track"
+                                           + ("" if self._member_session(job, platform) else
+                                              "; a logged-in session of this user may get it"))
                         self._store_asr(media, result)
                         for flag in result["quality"].get("flags", []):
                             self._warn(job["id"], flag)
@@ -639,6 +683,64 @@ class Engine:
             return self._parts(platform, target.platform_id)
         finally:
             shutil.rmtree(tmp_root, ignore_errors=True)
+
+    def _member_session(self, job: dict, platform: str, tmp: Path | None = None):
+        """The hub user's own session file for this platform: its path, or a
+        copy in tmp when one is given. None for API-key callers and for users
+        without one; another user's session is never used."""
+        if not (self.s.member_cookies_dir and job.get("member")):
+            return None
+        folder = self.s.member_cookies_dir / re.sub(r"[^A-Za-z0-9._-]", "_", f"{job['tenant']}:{job['member']}")
+        if not (folder / f"{platform}.txt").is_file():
+            return None
+        return self.fetch.cookie_copy(folder, platform, tmp) if tmp else folder / f"{platform}.txt"
+
+    PIECE_S = 600  # one piece of audio for the relay: well under its 900 s and 25 MB
+
+    def _relay_in_pieces(self, path: Path, tmp: Path, identity: str, language: str | None, member: str | None,
+                         source_url: str, why: str) -> dict:
+        """The audio of a downloaded file, cut into pieces of at most PIECE_S
+        seconds, each handed to the relay through a one-hour link of our
+        download store. The relay's euro budget applies to every piece; the
+        pieces and the file are deleted with the job's temporary folder."""
+        empty = {"status": "no_audio", "language": None, "segments": [], "text": "", "model": MODEL_RELAY,
+                 "model_revision": None, "quality": {"flags": ["no_sound_from_platform"]}, "params": {"why": why}}
+        if not has_audio(path):
+            return empty
+        if not (self.s.download_url and self.s.download_token):
+            raise JobError("too_large", f"{why}, and this worker has no download store for pieces")
+        duration = _probe_streams(path)["duration"]
+        if duration > self.s.max_duration_s:
+            raise JobError("too_large", f"{int(duration)} s is over the {self.s.max_duration_s} s limit")
+        pieces = tmp / "pieces"
+        pieces.mkdir(exist_ok=True)
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", str(path), "-vn", "-ac", "1", "-c:a", "aac",
+                        "-b:a", "48k", "-f", "segment", "-segment_format", "ipod", "-segment_time", str(self.PIECE_S),
+                        "-reset_timestamps", "1", str(pieces / "piece%03d.m4a")], check=True, capture_output=True, timeout=600)
+        texts, segments, flags, reserved, language_found, offset_ms = [], [], set(), 0.0, None, 0
+        files = sorted(pieces.glob("piece*.m4a"))
+        for number, piece in enumerate(files):
+            seconds = _probe_streams(piece)["duration"]
+            link = upload.upload(piece, self.s.download_url, self.s.download_token, filename=piece.name,
+                                 mime="audio/mp4", title=None, source_url=source_url)
+            # paid-call: the relay reserves euros per piece against its daily budget.
+            got = self.relay.transcribe({"url": link["url"], "duration": seconds, "ext": "m4a", "headers": {}},
+                                        hashlib.sha256(f"{identity}:piece{number}".encode()).hexdigest(),
+                                        language, member)
+            for seg in got["segments"]:
+                segments.append({**seg, "start_ms": seg["start_ms"] + offset_ms, "end_ms": seg["end_ms"] + offset_ms})
+            if got["text"]:
+                texts.append(got["text"])
+            language_found = language_found or got.get("language")
+            flags.update(got["quality"].get("flags", []))
+            reserved += float(got["params"].get("reserved_eur") or 0)
+            offset_ms += round(seconds * 1000)
+        text = " ".join(texts)
+        return {"text": text, "language": language_found, "segments": segments,
+                "status": "available" if text else "no_speech", "model": MODEL_RELAY, "model_revision": None,
+                "quality": {"flags": sorted(flags)},
+                "params": {"transport": "cloudflare-stream-pieces", "pieces": len(files), "why": why,
+                           "reserved_eur": round(reserved, 6), "duration_seconds": round(duration, 2)}}
 
     def _fetch_download(self, job: dict, target: guard.Target, proxy, count):
         """The whole video as one mp4, uploaded in parts to the library worker,
@@ -1231,6 +1333,7 @@ class Engine:
         for t in threads:
             t.start()
         threads.append(self.collections.start())
+        threads.append(self.watches.start())
         if self.serverview:
             threads.append(self.serverview.start())
         return threads
@@ -1238,5 +1341,6 @@ class Engine:
     def stop(self):
         self._stop.set()
         self.collections.stop()
+        self.watches.stop()
         if self.serverview:
             self.serverview.stop()

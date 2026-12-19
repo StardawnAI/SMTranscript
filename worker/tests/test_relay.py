@@ -13,7 +13,8 @@ from smt.errors import JobError
 import shutil
 import subprocess
 import urllib.error
-from smt.relay import HEAD_BYTES, TAIL_BYTES, RemoteAsr, head_duration, select_source
+import struct
+from smt.relay import HEAD_BYTES, NO_SINGLE_FILE, TAIL_BYTES, RemoteAsr, head_duration, select_source, sidx_duration
 from test_worker import FakeFetch, settings, TT
 
 
@@ -105,7 +106,53 @@ class DurationAndBudgetTest(unittest.TestCase):
         data.pop("duration")
         with self.assertRaises(JobError) as caught:
             select_source(data, lambda url, headers: 0.0)
-        self.assertEqual(caught.exception.cls, "too_large")
+        self.assertEqual(caught.exception.cls, NO_SINGLE_FILE)
+
+    def test_a_file_without_a_stated_duration_gives_way_to_the_next_one(self):
+        # immo.dommi DhInESyBRlt (2026-12-19): the audio-only DASH file did not
+        # say its length in its head, the progressive mp4 of the same reel did.
+        data = info()
+        data.pop("duration")
+        lengths = {"https://video.cdninstagram.com/audio.m4a": 0.0, "https://video.cdninstagram.com/video.mp4": 140.9}
+        source = select_source(data, lambda url, headers: lengths[url])
+        self.assertEqual((source["url"], source["duration"]), ("https://video.cdninstagram.com/video.mp4", 140.9))
+
+    def test_a_post_without_any_sound_file_asks_for_the_audio_in_pieces(self):
+        # immo.dommi DhFt7PlhgQs: logged out, every file was picture only.
+        data = {"id": "x", "formats": [{"url": "https://video.cdninstagram.com/v.mp4", "ext": "mp4", "acodec": "none",
+                                         "vcodec": "vp9"}]}
+        with self.assertRaises(JobError) as caught:
+            select_source(data, lambda url, headers: 66.6)
+        self.assertEqual(caught.exception.cls, NO_SINGLE_FILE)
+
+    def test_a_video_over_the_relay_limit_asks_for_pieces_too(self):
+        data = info()
+        data["duration"] = 1800
+        with self.assertRaises(JobError) as caught:
+            select_source(data)
+        self.assertEqual(caught.exception.cls, NO_SINGLE_FILE)
+
+    def test_the_dash_segment_index_tells_the_duration(self):
+        refs = b"".join(struct.pack(">III", 1000, d, 0x90000000) for d in (44100 * 100, 44100 * 40, 34446))
+        sidx = struct.pack(">I4sBxxxIIIIHH", 32 + len(refs), b"sidx", 0, 1, 44100, 0, 0, 0, 3) + refs
+        moov = struct.pack(">I4s", 8 + 28, b"moov") + struct.pack(">I4sBxxxIIII", 28, b"mvhd", 0, 0, 0, 1000, 0)
+        head = b"\x00\x00\x00\x18ftypdash" + b"\x00" * 16 + moov + sidx
+        self.assertAlmostEqual(sidx_duration(head), 140.78, places=2)
+
+        class Opener:
+            def open(self, request, timeout):
+                class Response:
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *exc):
+                        return False
+
+                    def read(self, n):
+                        return head[:n]
+                return Response()
+        with patch("smt.relay._probe_bytes", return_value=0.0):
+            self.assertAlmostEqual(head_duration("https://video.cdninstagram.com/a.m4a", {}, opener=Opener()), 140.78, places=2)
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
     def test_only_the_head_or_the_tail_is_fetched_and_it_tells_the_duration(self):
@@ -199,6 +246,109 @@ class MemberTest(unittest.TestCase):
         self.assertEqual(json.loads(sent.call_args.args[0].data)["member"], "awghub:user:ann")
         self.assertEqual(caught.exception.cls, "rate_limited")
         self.assertIn("this user's daily transcription budget", str(caught.exception))
+
+
+def _relay_answer(text, seconds):
+    return {"text": text, "language": "de", "model": "groq:whisper-large-v3-turbo", "model_revision": None,
+            "params": {"transport": "cloudflare-stream", "reserved_eur": 0.001},
+            "segments": [{"start_ms": 0, "end_ms": int(seconds * 1000), "text": text}] if text else [],
+            "status": "available" if text else "no_speech", "quality": {"flags": []}}
+
+
+@unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "needs ffmpeg")
+class PiecesTest(unittest.TestCase):
+    """A video the platform has no single file for (immo.dommi, 2026-12-19)."""
+
+    def _engine(self, root, clip, member_dir=None):
+        engine = Engine(settings(Path(root), keep_media=False, asr_model="groq:whisper-large-v3-turbo",
+                                 download_url="https://smtranscript-library.jim-presting.workers.dev",
+                                 download_token="t" * 32, member_cookies_dir=member_dir))
+        engine.PIECE_S = 10
+        engine.relay = Mock()
+        sent = []
+
+        def transcribe(source, identity, language, member):
+            sent.append((source, identity, member))
+            return _relay_answer(f"piece {len(sent)}", source["duration"])
+        engine.relay.transcribe.side_effect = transcribe
+        session = Mock()
+        session.resolve.return_value = [{"id": "x", "title": "Reel", "formats": [
+            {"url": "https://video.cdninstagram.com/v.mp4", "ext": "mp4", "acodec": "none", "vcodec": "vp9"}]}]
+        session.remote_source.side_effect = lambda info: select_source(info)
+
+        def download(info, tmp, captions_only=False):
+            target = Path(tmp) / "media.m4a"
+            shutil.copyfile(clip, target)
+            return {"video": target, "captions": []}
+        session.download.side_effect = download
+        engine.fetch = Mock()
+        engine.fetch.cookie_copy.side_effect = lambda folder, platform, tmp: folder and (
+            shutil.copyfile(Path(folder) / f"{platform}.txt", Path(tmp) / "cookies.txt") and Path(tmp) / "cookies.txt")
+        engine.fetch.session.return_value.__enter__ = Mock(return_value=session)
+        engine.fetch.session.return_value.__exit__ = Mock(return_value=False)
+        return engine, sent
+
+    def test_the_audio_goes_to_the_relay_in_pieces_through_the_download_store(self):
+        with tempfile.TemporaryDirectory() as root:
+            clip = Path(root, "clip.m4a")
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=300:duration=25",
+                            "-c:a", "aac", str(clip)], check=True)
+            engine, sent = self._engine(root, clip)
+            links = []
+            with patch("smt.engine.upload.upload", side_effect=lambda path, *a, **k: links.append(path.name) or
+                       {"url": f"https://smtranscript-library.jim-presting.workers.dev/d/{path.name}",
+                        "expires_at": "x", "filename": path.name}):
+                job, _ = engine.submit_video("awghub", "https://www.instagram.com/reel/DhFt7PlhgQs/", {"member": "user:ann"})
+                engine.run_once(("fetch",))
+            row = engine.db.one("select * from job where id = ?", (job["id"],))
+            self.assertEqual(row["status"], "completed", row["error"])
+            self.assertEqual(links, ["piece000.m4a", "piece001.m4a", "piece002.m4a"])
+            self.assertEqual([round(src["duration"]) for src, _, _ in sent], [10, 10, 5])
+            self.assertEqual(len({identity for _, identity, _ in sent}), 3, "each piece is its own paid call")
+            self.assertEqual({member for _, _, member in sent}, {"awghub:user:ann"})
+            transcript = engine.result(row)["transcript"]
+            self.assertEqual(transcript["text"], "piece 1 piece 2 piece 3")
+            # Each piece starts where the measured length of the ones before ends (AAC frames add a few ms).
+            for got, want in zip([seg["start_ms"] for seg in transcript["segments"]], [0, 10000, 20000]):
+                self.assertAlmostEqual(got, want, delta=50)
+            self.assertFalse(list(Path(root, "tmp").rglob("*")), "pieces and the file are gone")
+            engine.db.conn.close()
+
+    def test_a_video_without_sound_is_said_so_and_nothing_is_paid(self):
+        with tempfile.TemporaryDirectory() as root:
+            clip = Path(root, "clip.mp4")
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=duration=3:size=64x64:rate=5",
+                            str(clip)], check=True)
+            engine, sent = self._engine(root, clip)
+            job, _ = engine.submit_video("awghub", "https://www.instagram.com/reel/DhFt7PlhgQs/", {"member": "user:ann"})
+            engine.run_once(("fetch",))
+            row = engine.db.one("select * from job where id = ?", (job["id"],))
+            self.assertEqual(row["status"], "completed", row["error"])
+            self.assertEqual(sent, [])
+            self.assertEqual(engine.result(row)["transcript"]["status"], "no_audio")
+            self.assertIn("no_sound", row["warnings"] or "")
+            engine.db.conn.close()
+
+    def test_a_users_own_session_serves_only_that_users_jobs(self):
+        with tempfile.TemporaryDirectory() as root:
+            clip = Path(root, "clip.m4a")
+            subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=3", "-c:a", "aac", str(clip)],
+                           check=True)
+            members = Path(root, "members")
+            (members / "awghub_user_ann").mkdir(parents=True)
+            (members / "awghub_user_ann" / "instagram.txt").write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
+            engine, _ = self._engine(root, clip, members)
+            with patch("smt.engine.upload.upload", return_value={
+                    "url": "https://smtranscript-library.jim-presting.workers.dev/d/p.mp3", "expires_at": "x", "filename": "p"}):
+                engine.submit_video("awghub", "https://www.instagram.com/reel/AAA/", {"member": "user:ann"})
+                engine.submit_video("awghub", "https://www.instagram.com/reel/BBB/", {"member": "user:bob"})
+                engine.run_once(("fetch",))
+                engine.run_once(("fetch",))
+            used = [call.args[1] for call in engine.fetch.session.call_args_list]
+            self.assertEqual(len(used), 2)
+            self.assertIsNotNone(used[0], "ann's job runs with ann's session")
+            self.assertIsNone(used[1], "bob's job never gets ann's session")
+            engine.db.conn.close()
 
 
 if __name__ == "__main__":

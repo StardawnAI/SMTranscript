@@ -59,6 +59,29 @@ def mvhd_duration(data: bytes) -> float:
     return duration / timescale if timescale else 0.0
 
 
+def sidx_duration(data: bytes) -> float:
+    """The duration a DASH segment index (sidx) states: the sum of its
+    subsegments. Instagram's audio-only DASH files carry one at the head and
+    leave the movie header's duration at 0 (immo.dommi, 2026-12-19)."""
+    at = data.find(b"sidx")
+    if at < 0:
+        return 0.0
+    body = data[at + 4:]
+    if len(body) < 12:
+        return 0.0
+    version = body[0]
+    timescale = struct.unpack(">I", body[8:12])[0]
+    at = 12 + (8 if version == 0 else 16)  # earliest presentation time, first offset
+    if not timescale or len(body) < at + 4:
+        return 0.0
+    count = struct.unpack(">H", body[at + 2:at + 4])[0]
+    at += 4
+    if len(body) < at + 12 * count:
+        return 0.0
+    total = sum(struct.unpack(">I", body[at + 12 * i + 4:at + 12 * i + 8])[0] for i in range(count))
+    return total / timescale
+
+
 def head_duration(url: str, headers: dict, proxy: str | None = None, opener=None) -> float:
     """The media's duration from the first 64 KB of the file, or from its
     last 256 KB when the index is at the end; never the whole file. 0 when
@@ -68,7 +91,9 @@ def head_duration(url: str, headers: dict, proxy: str | None = None, opener=None
     head = _ranged(opener, url, headers, f"0-{HEAD_BYTES - 1}", HEAD_BYTES)
     seconds = _probe_bytes(head) if head else 0.0
     if seconds <= 0:
-        seconds = mvhd_duration(head) or mvhd_duration(_ranged(opener, url, headers, f"-{TAIL_BYTES}", TAIL_BYTES))
+        seconds = mvhd_duration(head) or sidx_duration(head)
+    if seconds <= 0:
+        seconds = mvhd_duration(_ranged(opener, url, headers, f"-{TAIL_BYTES}", TAIL_BYTES))
     return seconds
 
 
@@ -78,8 +103,15 @@ def _until_next_utc_day() -> float:
     return (tomorrow - now).total_seconds() + 60
 
 
+# No single media file the relay can stream (only split DASH/HLS streams,
+# no known duration, over 900 s or 25 MB): the engine fetches the audio
+# itself and hands it to the relay in pieces.
+NO_SINGLE_FILE = "no_single_file"
+
+
 def select_source(info: dict, probe=None) -> dict:
-    """Select a single progressive audio/video resource, never a manifest."""
+    """Select a single progressive audio/video resource, never a manifest:
+    the smallest one whose duration is known, audio-only first."""
     candidates = []
     for fmt in info.get("formats") or [info]:
         if (urlparse(fmt.get("url") or "").scheme != "https" or fmt.get("ext") not in FORMATS
@@ -91,18 +123,25 @@ def select_source(info: dict, probe=None) -> dict:
             continue
         candidates.append(fmt)
     if not candidates:
-        raise JobError("invalid_input", "No progressive audio/video resource within the relay size limit is available")
-    fmt = min(candidates, key=lambda f: (f.get("vcodec") != "none",
-              f.get("filesize") or f.get("filesize_approx") or float(f.get("tbr") or 1e9) * 1000))
-    headers = {**info.get("http_headers", {}), **fmt.get("http_headers", {})}
+        raise JobError(NO_SINGLE_FILE, "no single audio/video file within the relay's 25 MB")
+    candidates.sort(key=lambda f: (f.get("vcodec") != "none",
+                    f.get("filesize") or f.get("filesize_approx") or float(f.get("tbr") or 1e9) * 1000))
     allowed = {"user-agent", "referer", "cookie", "accept", "accept-language"}
-    headers = {k: v for k, v in headers.items() if k.lower() in allowed}
-    duration = info.get("duration") or fmt.get("duration") or 0
-    if not duration and probe is not None:
-        duration = probe(fmt["url"], headers)
-    if not 0 < duration <= 900:
-        raise JobError("too_large", "Streaming transcription requires a known duration of at most 900 seconds")
-    return {"url": fmt["url"], "duration": duration, "ext": fmt["ext"], "headers": headers}
+    longest = 0.0
+    for fmt in candidates:
+        headers = {**info.get("http_headers", {}), **fmt.get("http_headers", {})}
+        headers = {k: v for k, v in headers.items() if k.lower() in allowed}
+        duration = info.get("duration") or fmt.get("duration") or 0
+        if not duration and probe is not None:
+            duration = probe(fmt["url"], headers)
+        if 0 < duration <= 900:
+            return {"url": fmt["url"], "duration": duration, "ext": fmt["ext"], "headers": headers}
+        longest = max(longest, duration)
+        if info.get("duration"):
+            break  # every file of the post is this long
+    if longest > 900:
+        raise JobError(NO_SINGLE_FILE, f"{int(longest)} s is over the relay's 900 s for one file")
+    raise JobError(NO_SINGLE_FILE, "no file of this video states its duration")
 
 
 class RemoteAsr:

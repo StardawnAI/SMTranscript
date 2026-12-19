@@ -25,6 +25,11 @@ test('only HTTPS media CDN URLs and scoped headers are accepted', () => {
     assert.throws(() => validateSource({ ...source(), url }));
   }
   assert.throws(() => validateSource({ ...source(), duration: 0 }));
+  const piece = { ...source(), url: 'https://smtranscript-library.jim-presting.workers.dev/d/abc/piece.mp3', ext: 'mp3' };
+  assert.throws(() => validateSource(piece), 'our download store only when it is named');
+  assert.equal(validateSource(piece, ['smtranscript-library.jim-presting.workers.dev']).ext, 'mp3');
+  assert.throws(() => validateSource({ ...piece, url: 'https://evil.jim-presting.workers.dev/x.mp3' },
+    ['smtranscript-library.jim-presting.workers.dev']));
   assert.throws(() => validateSource({ ...source(), headers: { Authorization: 'secret' } }));
 });
 test('streamed upload contains media and timed transcription options', async () => {

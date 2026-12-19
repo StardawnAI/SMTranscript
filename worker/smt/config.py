@@ -80,6 +80,9 @@ class Settings:
     serverview_url: str | None = None
     serverview_token: str | None = None
     serverview_members: str = ""
+    # <dir>/<tenant_member>/<platform>.txt: a hub user's own logged-in session,
+    # used for that user's jobs only (decision SA-D9/SA-D10).
+    member_cookies_dir: Path | None = None
 
     @property
     def db_path(self) -> Path:
@@ -191,4 +194,5 @@ def load() -> Settings:
         serverview_url=(os.environ.get("SMT_SERVERVIEW_URL") or "").strip() or None,
         serverview_token=(os.environ.get("SMT_SERVERVIEW_TOKEN") or "").strip() or None,
         serverview_members=os.environ.get("SMT_SERVERVIEW_MEMBERS", ""),
+        member_cookies_dir=Path(os.environ["SMT_MEMBER_COOKIES_DIR"]) if os.environ.get("SMT_MEMBER_COOKIES_DIR") else None,
     )
