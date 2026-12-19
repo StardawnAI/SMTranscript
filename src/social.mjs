@@ -393,8 +393,9 @@ export async function runSocialTool(args, { notify = () => {}, caller = null } =
   const type = args.url_type || link.kind;
   if (link.platform === 'vimeo' && type !== 'video') throw new Error('Vimeo: single videos only, not accounts or showcases.');
   const inline = (deps.output ?? process.env.YOUTUBE_TRANSCRIPT_OUTPUT) === 'inline';
-  const route = args.route || 'direct';
-  if (!['direct', 'warp'].includes(route)) throw new Error('route is "direct" or "warp"');
+  // No route named: the worker picks its own and may try the other one when refused.
+  const route = args.route || null;
+  if (route && !['direct', 'warp'].includes(route)) throw new Error('route is "direct" or "warp"');
 
   const worker = deps.worker || (await ensureWorker({ notify }));
   if (route === 'warp') await (deps.ensureWarp || ensureWarp)({ notify });
@@ -402,7 +403,7 @@ export async function runSocialTool(args, { notify = () => {}, caller = null } =
   // priority "high": somebody waits for this answer, so it goes before a bulk import on the same worker.
   // member: whose daily share of the paid transcription this is (a hub user).
   const member = memberOf(caller);
-  const options = { route, priority: 'high', ...(args.language ? { language: args.language } : {}), ...(args.asr ? { asr: args.asr } : {}),
+  const options = { ...(route ? { route } : {}), priority: 'high', ...(args.language ? { language: args.language } : {}), ...(args.asr ? { asr: args.asr } : {}),
     ...(member ? { member } : {}) };
   // The mp4 link, asked for: one job a day, so the link it gives is fresh.
   const linkJob = args.video_link && link.platform === 'instagram'
@@ -506,15 +507,16 @@ export async function runDownloadTool(args, { notify = () => {} } = {}, deps = {
   if (!parseDownloadLink(input)) {
     throw new Error(`"${input}" is not a YouTube, TikTok, Instagram or Vimeo video link. Use a link to one video (youtube.com/watch?v=…, youtu.be/…, /shorts/…, /live/…, tiktok.com/@user/video/…, instagram.com/reel/…, vimeo.com/…).`);
   }
-  const route = args.route || 'direct';
-  if (!['direct', 'warp'].includes(route)) throw new Error('route is "direct" or "warp"');
+  // No route named: the worker picks its own and may try the other one when refused.
+  const route = args.route || null;
+  if (route && !['direct', 'warp'].includes(route)) throw new Error('route is "direct" or "warp"');
   const worker = deps.worker || (await ensureWorker({ notify }));
   if (route === 'warp') await (deps.ensureWarp || ensureWarp)({ notify });
   const api = deps.api || client(worker);
   // One job per link: a second call while the first still works finds it, and so
   // does one while its link is live. The worker fetches the video anew once the link
   // has run out or nearly (five minutes or less left), so a dead link is never handed out.
-  const job = await api.submit({ url: input, kind: 'download', route, priority: 'high', idempotency_key: `download:${input}` });
+  const job = await api.submit({ url: input, kind: 'download', ...(route ? { route } : {}), priority: 'high', idempotency_key: `download:${input}` });
   notify(job.existing ? `${job.job_id}: already known, reusing it` : `${job.job_id}: queued`);
   const wait = { notify, ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}), ...(deps.seconds ? { seconds: deps.seconds } : {}) };
   const result = await waitResult(api, job.job_id, wait);
@@ -546,7 +548,7 @@ A long video can take a few minutes. A call that runs out of time answers status
       type: 'object',
       properties: {
         url: { type: 'string', description: 'One video: youtube.com/watch?v=…, youtu.be/…, youtube.com/shorts/…, youtube.com/live/…, tiktok.com/@user/video/…, vm.tiktok.com/…, instagram.com/reel/…, /p/…, vimeo.com/….' },
-        route: { type: 'string', enum: ['direct', 'warp'], description: 'How to reach the platform. Default "direct"; "warp" goes through Cloudflare WARP.' },
+        route: { type: 'string', enum: ['direct', 'warp'], description: 'How to reach the platform: "direct" or "warp" (Cloudflare WARP). Leave it out: the server picks, and tries the other one when the platform refuses.' },
       },
       required: ['url'],
     },
@@ -568,8 +570,9 @@ export async function runImagesTool(args, { notify = () => {}, caller = null } =
     throw new Error(`"${input}" is not an Instagram post link (instagram.com/p/…). Pictures are read from Instagram posts and carousels.`);
   }
   const inline = (deps.output ?? process.env.YOUTUBE_TRANSCRIPT_OUTPUT) === 'inline';
-  const route = args.route || 'direct';
-  if (!['direct', 'warp'].includes(route)) throw new Error('route is "direct" or "warp"');
+  // No route named: the worker picks its own and may try the other one when refused.
+  const route = args.route || null;
+  if (route && !['direct', 'warp'].includes(route)) throw new Error('route is "direct" or "warp"');
   const worker = deps.worker || (await ensureWorker({ notify }));
   if (route === 'warp') await (deps.ensureWarp || ensureWarp)({ notify });
   const api = deps.api || client(worker);
@@ -577,7 +580,7 @@ export async function runImagesTool(args, { notify = () => {}, caller = null } =
   // worker renews them for a new job (the text read off the pictures stays).
   const today = new Date().toISOString().slice(0, 10);
   const member = memberOf(caller);
-  const job = await api.submit({ url: input, kind: 'images', route, priority: 'high', idempotency_key: `images:${input}:${today}`,
+  const job = await api.submit({ url: input, kind: 'images', ...(route ? { route } : {}), priority: 'high', idempotency_key: `images:${input}:${today}`,
     ...(member ? { member } : {}) });
   notify(job.existing ? `${job.job_id}: already known, reusing it` : `${job.job_id}: queued`);
   const wait = { notify, ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}), ...(deps.seconds ? { seconds: deps.seconds } : {}) };
@@ -613,7 +616,7 @@ export function imagesTool(mode) {
   const properties = {
     url: { type: 'string', description: 'An Instagram post link: instagram.com/p/… (a picture post or a carousel).' },
     include_images: { type: 'boolean', description: inline ? `Attach the pictures themselves (up to ${MAX_IMAGES}) so you can look at them. Default true.` : `Save the pictures (up to ${MAX_IMAGES}) into save_to. Default true.` },
-    route: { type: 'string', enum: ['direct', 'warp'], description: 'How to reach Instagram. Default "direct"; "warp" goes through Cloudflare WARP.' },
+    route: { type: 'string', enum: ['direct', 'warp'], description: 'How to reach Instagram: "direct" or "warp" (Cloudflare WARP). Leave it out: the server picks, and tries the other one when Instagram refuses.' },
   };
   if (!inline) properties.save_to = { type: 'string', description: `The directory for the pictures. Default ./${DEFAULT_SAVE_DIR}.` };
   return {
@@ -644,7 +647,7 @@ export function socialTool(mode) {
     since: { type: 'string', description: 'Profile only: videos from this date on, e.g. "2026-10-01".' },
     include_segments: { type: 'boolean', description: 'Single video only: timestamped segments. Default true.' },
     video_link: { type: 'boolean', description: 'Instagram video only: also give videoDownload, a fresh link to the mp4, when the user wants to download or keep the video. Costs one more request to Instagram; nothing is downloaded here.' },
-    route: { type: 'string', enum: ['direct', 'warp'], description: 'How to reach the platform. Default "direct"; "warp" goes through Cloudflare WARP.' },
+    route: { type: 'string', enum: ['direct', 'warp'], description: 'How to reach the platform: "direct" or "warp" (Cloudflare WARP). Leave it out: the server picks, and tries the other one when the platform refuses.' },
     asr: { type: 'string', enum: ['auto', 'always'], description: '"always" transcribes the speech even when the platform has captions. Default "auto".' },
   };
   if (inline) {

@@ -68,8 +68,10 @@ test('a video waits for the worker and answers like the YouTube tool', async () 
   assert.deepEqual(out.segments, [{ text: 'Hallo zusammen', start: '00:00:01.200', end: '00:00:03.360', startMs: 1200, endMs: 3360 }]);
   assert.equal(out.source, 'asr');
   assert.equal(out.video.artifactId, 'art_1');
-  // priority high: a caller waits, so a bulk import on the same worker does not hold it up
-  assert.deepEqual(api.calls[0], ['submit', { url: TT, route: 'direct', priority: 'high', language: 'de' }]);
+  // priority high: a caller waits, so a bulk import on the same worker does not hold it up.
+  // No route named: none is sent, so the worker may try WARP when the platform refuses direct
+  // (immo.dommi, 2026-12-19: Instagram sent direct to its login page).
+  assert.deepEqual(api.calls[0], ['submit', { url: TT, priority: 'high', language: 'de' }]);
 });
 
 test('music comes back empty with a note, not as an error', () => {
@@ -120,7 +122,7 @@ test('a profile writes one file per video and answers with an index', async () =
     assert.equal((await readFile(join(dir, 'tiktok_1.txt'), 'utf8')).trim(), 'erster');
     assert.equal(out.videos[0].characters, 6);
     assert.equal(out.videos[0].fullText, undefined);
-    assert.deepEqual(api.calls[0], ['profile', { url: 'https://www.tiktok.com/@a', max_items: 3, route: 'direct', priority: 'high' }]);
+    assert.deepEqual(api.calls[0], ['profile', { url: 'https://www.tiktok.com/@a', max_items: 3, priority: 'high' }]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -221,7 +223,7 @@ test('a picture post: each picture with its link and text, and the pictures atta
   const api = fakeApi({ results: { job_v: pictures('job_v') } });
   const out = await runImagesTool({ url: 'https://www.instagram.com/p/DfAtyePiCIS/' }, {}, deps(api, { output: 'inline', fetchImages: fakeImages }));
   const today = new Date().toISOString().slice(0, 10);
-  assert.deepEqual(api.calls[0], ['submit', { url: 'https://www.instagram.com/p/DfAtyePiCIS/', kind: 'images', route: 'direct', priority: 'high',
+  assert.deepEqual(api.calls[0], ['submit', { url: 'https://www.instagram.com/p/DfAtyePiCIS/', kind: 'images', priority: 'high',
     idempotency_key: `images:https://www.instagram.com/p/DfAtyePiCIS/:${today}` }]);
   assert.equal(out.caption, 'Drei Tipps');
   assert.deepEqual(out.images.map((i) => [i.index, i.text]), [[1, 'Tipp 1'], [2, '']]);
@@ -315,7 +317,7 @@ test('download_video submits a download job and maps the worker result to the li
   assert.equal(name, 'submit');
   assert.equal(body.kind, 'download');
   assert.equal(body.url, YT);
-  assert.equal(body.route, 'direct');
+  assert.equal(body.route, undefined, 'no route named: the worker picks (YouTube goes through WARP there)');
   assert.equal(body.idempotency_key, `download:${YT}`);
   assert.deepEqual(out, { ...download, note: 'The link works for one hour; then the file is deleted on our side.' });
 });
